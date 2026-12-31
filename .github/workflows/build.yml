@@ -68,16 +68,17 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install SDK platform
         run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER=$(command -v sdkmanager); fi
           SDK_VERSION=$(grep -E '^android-compileSdk' upstream/gradle/libs.versions.toml | sed -E 's/.*"([^"]+)".*/\1/')
           echo "compileSdk=$SDK_VERSION"
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-$SDK_VERSION" >/dev/null
-          sdkmanager "build-tools;37.0.0" >/dev/null
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-$SDK_VERSION" "build-tools;37.0.0" "platform-tools" >/dev/null
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
