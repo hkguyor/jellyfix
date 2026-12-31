@@ -37,6 +37,12 @@ The debug APK is signed with the keystore stored in the repository secrets:
 
 The same keystore must be used for every build so the APK can update an installed Jellyfix in place. The patch makes `app/build.gradle.kts` use the supplied keystore for the debug build when the `-Pkeystore.*` properties are set.
 
+## License / disclaimer
+
+- This is an unofficial personal build, not affiliated with or endorsed by the Jellyfin project. The app is renamed **Jellyfix** and keeps the upstream package suffix `.debug`.
+- The patch and build workflow are licensed under **GPL-2.0**, the same license as [jellyfin-androidtv](https://github.com/jellyfin/jellyfin-androidtv). The APK is built from the upstream tag named in each release plus `jellyfix.patch` in this repository, which together are the corresponding source for the modifications.
+- The bundled `ChironGoRoundTC-300L.ttf` font is licensed under the **SIL Open Font License 1.1**, © 2014-2025 Adobe (http://www.adobe.com/). The license text is in `font/OFL.txt` and is also packaged inside the APK (`assets/fonts/chiron_go_round_tc_OFL.txt`).
+
 ## Install
 
 ```
