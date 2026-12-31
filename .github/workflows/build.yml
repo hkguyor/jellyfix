@@ -76,9 +76,11 @@ jobs:
           SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER=$(command -v sdkmanager); fi
           SDK_VERSION=$(grep -E '^android-compileSdk' upstream/gradle/libs.versions.toml | sed -E 's/.*"([^"]+)".*/\1/')
-          echo "compileSdk=$SDK_VERSION"
+          PLATFORM="$SDK_VERSION"
+          case "$PLATFORM" in *.*) ;; *) PLATFORM="$PLATFORM.0" ;; esac
+          echo "compileSdk=$SDK_VERSION (platform android-$PLATFORM)"
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "platforms;android-$SDK_VERSION" "build-tools;37.0.0" "platform-tools" >/dev/null
+          "$SDKMANAGER" "platforms;android-$PLATFORM" "build-tools;37.0.0" "platform-tools" >/dev/null
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
