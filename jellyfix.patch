@@ -1,0 +1,407 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 480116e..7acd69f 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -83,6 +83,9 @@ android {
+ 			resValue("string", "app_name", "@string/app_name_debug")
+ 
+ 			buildConfigField("boolean", "DEVELOPMENT", (defaultConfig.versionCode!! < 100).toString())
++
++			// Use the supplied keystore when building with -Pkeystore.* (used by CI)
++			signingConfigs.findByName("release")?.let { signingConfig = it }
+ 		}
+ 	}
+ 
+diff --git a/app/src/main/java/org/jellyfin/androidtv/preference/UserPreferences.kt b/app/src/main/java/org/jellyfin/androidtv/preference/UserPreferences.kt
+index f72ebdb..503c358 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/preference/UserPreferences.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/preference/UserPreferences.kt
+@@ -246,6 +246,11 @@ class UserPreferences(context: Context) : SharedPreferenceStore(
+ 		 */
+ 		var subtitlesOffsetPosition = floatPreference("subtitles_offset_position", 0.08f)
+ 
++		/**
++		 * Use the bundled Chiron GoRound TC font for text subtitles
++		 */
++		var subtitlesCustomFont = booleanPreference("subtitles_custom_font", true)
++
+ 		/**
+ 		 * Show screensaver in app
+ 		 */
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackController.java b/app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackController.java
+index 745866a..fa0b29f 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackController.java
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackController.java
+@@ -266,8 +266,13 @@ public class PlaybackController implements PlaybackControllerNotifiable {
+         lastPlaybackError = Instant.now().toEpochMilli();
+ 
+         if (playbackRetries < 3) {
+-            if (mFragment != null)
+-                Utils.showToast(mFragment.getContext(), mFragment.getString(R.string.player_error));
++            if (mFragment != null) {
++                String message = mFragment.getString(R.string.player_error);
++                if (org.jellyfin.androidtv.BuildConfig.DEBUG && mVideoManager != null && mVideoManager.getLastPlayerError() != null) {
++                    message += " [" + mVideoManager.getLastPlayerError() + "]";
++                }
++                Utils.showToast(mFragment.getContext(), message);
++            }
+             Timber.i("Player error encountered - retrying");
+             stop();
+             play(mCurrentPosition);
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/playback/VideoManager.java b/app/src/main/java/org/jellyfin/androidtv/ui/playback/VideoManager.java
+index 3be5cb2..43efb6f 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/playback/VideoManager.java
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/playback/VideoManager.java
+@@ -11,6 +11,7 @@ import android.net.Uri;
+ import android.os.Handler;
+ import android.util.TypedValue;
+ import android.view.View;
++import android.view.ViewGroup;
+ import android.widget.FrameLayout;
+ 
+ import androidx.annotation.NonNull;
+@@ -29,6 +30,8 @@ import androidx.media3.common.TrackGroup;
+ import androidx.media3.common.TrackSelectionOverride;
+ import androidx.media3.common.TrackSelectionParameters;
+ import androidx.media3.common.Tracks;
++import androidx.media3.common.text.Cue;
++import androidx.media3.common.text.CueGroup;
+ import androidx.media3.common.util.UnstableApi;
+ import androidx.media3.datasource.DefaultDataSource;
+ import androidx.media3.datasource.HttpDataSource;
+@@ -45,12 +48,14 @@ import androidx.media3.extractor.ts.TsExtractor;
+ import androidx.media3.ui.AspectRatioFrameLayout;
+ import androidx.media3.ui.CaptionStyleCompat;
+ import androidx.media3.ui.PlayerView;
++import androidx.media3.ui.SubtitleView;
+ 
+ import org.jellyfin.androidtv.R;
+ import org.jellyfin.androidtv.data.compat.StreamInfo;
+ import org.jellyfin.androidtv.preference.UserPreferences;
+ import org.jellyfin.androidtv.preference.constant.BufferLength;
+ import org.jellyfin.androidtv.preference.constant.ZoomMode;
++import org.jellyfin.androidtv.util.SubtitleFontHelper;
+ import org.jellyfin.sdk.api.client.ApiClient;
+ import org.jellyfin.sdk.model.api.MediaStream;
+ import org.jellyfin.sdk.model.api.MediaStreamType;
+@@ -82,6 +87,9 @@ public class VideoManager {
+     private PlaybackOverlayFragmentHelper _helper;
+     public ExoPlayer mExoPlayer;
+     private PlayerView mExoPlayerView;
++    private final ViewGroup subtitleVideoFrame;
++    private boolean subtitlesFullscreen = false;
++    private String lastPlayerError;
+     private Handler mHandler = new Handler();
+ 
+     private long mMetaDuration = -1;
+@@ -121,27 +129,77 @@ public class VideoManager {
+         mExoPlayerView.setPlayer(mExoPlayer);
+         int strokeColor = userPreferences.get(UserPreferences.Companion.getSubtitleTextStrokeColor()).intValue();
+         int textWeight = userPreferences.get(UserPreferences.Companion.getSubtitlesTextWeight());
++        boolean useCustomFont = userPreferences.get(UserPreferences.Companion.getSubtitlesCustomFont());
++        Typeface subtitleTypeface = useCustomFont
++                ? SubtitleFontHelper.getCustomTypeface(activity)
++                : TypefaceCompat.create(activity, Typeface.DEFAULT, textWeight, false);
+         CaptionStyleCompat subtitleStyle = new CaptionStyleCompat(
+                 userPreferences.get(UserPreferences.Companion.getSubtitlesTextColor()).intValue(),
+                 userPreferences.get(UserPreferences.Companion.getSubtitlesBackgroundColor()).intValue(),
+                 Color.TRANSPARENT,
+                 Color.alpha(strokeColor) == 0 ? CaptionStyleCompat.EDGE_TYPE_NONE : CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+                 strokeColor,
+-                TypefaceCompat.create(activity, Typeface.DEFAULT, textWeight, false)
++                subtitleTypeface
+         );
+-        mExoPlayerView.getSubtitleView().setFixedTextSize(TypedValue.COMPLEX_UNIT_DIP, userPreferences.get(UserPreferences.Companion.getSubtitlesTextSize()));
+-        mExoPlayerView.getSubtitleView().setBottomPaddingFraction(userPreferences.get(UserPreferences.Companion.getSubtitlesOffsetPosition()));
+-        mExoPlayerView.getSubtitleView().setStyle(subtitleStyle);
++        SubtitleView subtitleView = mExoPlayerView.getSubtitleView();
++        float subtitleTextSizeDp = userPreferences.get(UserPreferences.Companion.getSubtitlesTextSize());
++        float subtitleBaseOffset = userPreferences.get(UserPreferences.Companion.getSubtitlesOffsetPosition());
++        subtitleView.setFixedTextSize(TypedValue.COMPLEX_UNIT_DIP, subtitleTextSizeDp);
++        subtitleView.setBottomPaddingFraction(subtitleBaseOffset);
++        subtitleView.setStyle(subtitleStyle);
++        if (useCustomFont) {
++            // The custom font's metrics reserve much more space below the glyphs than the
++            // default typeface, which pushes the visible text upwards. Compensate in the
++            // bottom padding (relative to the subtitle view height) so the same offset value
++            // gives the same visible position as the default font.
++            float textSizePx = TypedValue.applyDimension(
++                    TypedValue.COMPLEX_UNIT_DIP,
++                    subtitleTextSizeDp,
++                    activity.getResources().getDisplayMetrics()
++            );
++            float insetPx = SubtitleFontHelper.getExtraBottomInset(activity, textSizePx);
++            subtitleView.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
++                int height = subtitleView.getHeight();
++                if (height > 0) {
++                    subtitleView.setBottomPaddingFraction(subtitleBaseOffset - insetPx / height);
++                }
++            });
++        }
++
++        subtitleVideoFrame = (ViewGroup) mExoPlayerView.getSubtitleView().getParent();
+ 
+         if (assHandler != null) {
+             assHandler.init(mExoPlayer);
+-            mExoPlayerView.getSubtitleView().addView(new AssSubtitleView(mActivity, assHandler));
++            // ASS coordinates are relative to the video frame, so keep its view there
++            subtitleVideoFrame.addView(new AssSubtitleView(mActivity, assHandler));
+         }
+ 
++        // Media3 places the SubtitleView inside the video frame, so subtitles are limited
++        // to the video rectangle and cannot use the letterbox bars. For plain text cues
++        // (SRT/WebVTT without explicit positions) move it to the whole PlayerView, which
++        // also keeps the text size independent of the video aspect ratio. Positioned or
++        // bitmap subtitles (PGS, DVD, ASS, positioned WebVTT) stay in the video frame.
++        mExoPlayer.addListener(new Player.Listener() {
++            @Override
++            public void onCues(@NonNull CueGroup cueGroup) {
++                boolean fullscreen = !cueGroup.cues.isEmpty();
++                for (Cue cue : cueGroup.cues) {
++                    if (cue.bitmap != null || cue.line != Cue.DIMEN_UNSET || cue.position != Cue.DIMEN_UNSET) {
++                        fullscreen = false;
++                        break;
++                    }
++                }
++                setSubtitlesFullscreen(fullscreen);
++            }
++        });
++
+         mExoPlayer.addListener(new Player.Listener() {
+             @Override
+             public void onPlayerError(@NonNull PlaybackException error) {
+-                Timber.e("***** Got error from player");
++                Throwable cause = error.getCause();
++                lastPlayerError = error.getErrorCodeName()
++                        + (cause != null ? " / " + cause.getClass().getSimpleName() + ": " + cause.getMessage() : "");
++                Timber.e(error, "***** Got error from player: %s", lastPlayerError);
+                 if (mPlaybackControllerNotifiable != null) mPlaybackControllerNotifiable.onError();
+                 stopProgressLoop();
+             }
+@@ -197,6 +255,25 @@ public class VideoManager {
+         });
+     }
+ 
++    public String getLastPlayerError() {
++        return lastPlayerError;
++    }
++
++    private void setSubtitlesFullscreen(boolean fullscreen) {
++        if (subtitlesFullscreen == fullscreen) return;
++        subtitlesFullscreen = fullscreen;
++
++        SubtitleView subtitleView = mExoPlayerView.getSubtitleView();
++        if (subtitleView == null) return;
++        ViewGroup currentParent = (ViewGroup) subtitleView.getParent();
++        ViewGroup target = fullscreen ? mExoPlayerView : subtitleVideoFrame;
++        if (currentParent == target) return;
++        if (currentParent != null) currentParent.removeView(subtitleView);
++        target.addView(subtitleView, new FrameLayout.LayoutParams(
++                FrameLayout.LayoutParams.MATCH_PARENT,
++                FrameLayout.LayoutParams.MATCH_PARENT));
++    }
++
+     public void subscribe(@NonNull PlaybackControllerNotifiable notifier) {
+         mPlaybackControllerNotifiable = notifier;
+     }
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/customization/subtitle/SettingsSubtitlesScreen.kt b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/customization/subtitle/SettingsSubtitlesScreen.kt
+index fcc0913..b638d68 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/customization/subtitle/SettingsSubtitlesScreen.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/customization/subtitle/SettingsSubtitlesScreen.kt
+@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
+ import org.jellyfin.androidtv.R
+ import org.jellyfin.androidtv.preference.UserPreferences
+ import org.jellyfin.androidtv.ui.base.Text
++import org.jellyfin.androidtv.ui.base.form.Checkbox
+ import org.jellyfin.androidtv.ui.base.form.ColorSwatch
+ import org.jellyfin.androidtv.ui.base.form.RangeControl
+ import org.jellyfin.androidtv.ui.base.list.ListButton
+@@ -46,6 +47,7 @@ fun SettingsSubtitlesScreen() {
+ 	var subtitleTextStrokeColor by rememberPreference(userPreferences, UserPreferences.subtitleTextStrokeColor)
+ 	var subtitlesTextSize by rememberPreference(userPreferences, UserPreferences.subtitlesTextSize)
+ 	var subtitlesOffsetPosition by rememberPreference(userPreferences, UserPreferences.subtitlesOffsetPosition)
++	var subtitlesCustomFont by rememberPreference(userPreferences, UserPreferences.subtitlesCustomFont)
+ 
+ 	SettingsColumn {
+ 		item {
+@@ -63,6 +65,7 @@ fun SettingsSubtitlesScreen() {
+ 				subtitlesTextColor = subtitlesTextColor,
+ 				subtitleTextStrokeColor = subtitleTextStrokeColor,
+ 				subtitlesTextSize = subtitlesTextSize,
++				subtitlesCustomFont = subtitlesCustomFont,
+ 			)
+ 		}
+ 
+@@ -145,6 +148,16 @@ fun SettingsSubtitlesScreen() {
+ 			}
+ 		}
+ 
++		item {
++			ListButton(
++				headingContent = { Text(stringResource(R.string.pref_subtitles_custom_font)) },
++				captionContent = { Text(stringResource(R.string.pref_subtitles_custom_font_description)) },
++				trailingContent = { Checkbox(checked = subtitlesCustomFont) },
++				onClick = { subtitlesCustomFont = !subtitlesCustomFont },
++				modifier = Modifier.focusKey("subtitles_custom_font")
++			)
++		}
++
+ 		item {
+ 			ListButton(
+ 				headingContent = { Text(stringResource(R.string.lbl_subtitle_text_color)) },
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/customization/subtitle/composable/SubtitleStylePreview.kt b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/customization/subtitle/composable/SubtitleStylePreview.kt
+index 4e31a8a..31af5a8 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/customization/subtitle/composable/SubtitleStylePreview.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/customization/subtitle/composable/SubtitleStylePreview.kt
+@@ -24,6 +24,7 @@ import androidx.media3.ui.SubtitleView
+ import org.jellyfin.androidtv.R
+ import org.jellyfin.androidtv.preference.UserPreferences
+ import org.jellyfin.androidtv.ui.base.JellyfinTheme
++import org.jellyfin.androidtv.util.SubtitleFontHelper
+ import org.jellyfin.design.Tokens
+ 
+ @OptIn(UnstableApi::class)
+@@ -35,6 +36,7 @@ fun SubtitleStylePreview(
+ 	subtitlesTextColor: Long = userPreferences[UserPreferences.subtitlesTextColor],
+ 	subtitleTextStrokeColor: Long = userPreferences[UserPreferences.subtitleTextStrokeColor],
+ 	subtitlesTextSize: Float = userPreferences[UserPreferences.subtitlesTextSize],
++	subtitlesCustomFont: Boolean = userPreferences[UserPreferences.subtitlesCustomFont],
+ ) {
+ 	val context = LocalContext.current
+ 	SubtitleStylePreview(
+@@ -44,7 +46,11 @@ fun SubtitleStylePreview(
+ 		backgroundColor = subtitlesBackgroundColor.toInt(),
+ 		edgeType = if (subtitleTextStrokeColor.toInt().alpha > 0) CaptionStyleCompat.EDGE_TYPE_OUTLINE else CaptionStyleCompat.EDGE_TYPE_NONE,
+ 		edgeColor = subtitleTextStrokeColor.toInt(),
+-		typeface = TypefaceCompat.create(context, Typeface.DEFAULT, subtitlesTextWeight, false),
++		typeface = if (subtitlesCustomFont) {
++			SubtitleFontHelper.getCustomTypeface(context)
++		} else {
++			TypefaceCompat.create(context, Typeface.DEFAULT, subtitlesTextWeight, false)
++		},
+ 		modifier = Modifier
+ 			.background(Tokens.Color.colorBluegrey800, JellyfinTheme.shapes.large)
+ 			.fillMaxWidth()
+diff --git a/app/src/main/java/org/jellyfin/androidtv/util/SubtitleFontHelper.java b/app/src/main/java/org/jellyfin/androidtv/util/SubtitleFontHelper.java
+new file mode 100644
+index 0000000..a3353bc
+--- /dev/null
++++ b/app/src/main/java/org/jellyfin/androidtv/util/SubtitleFontHelper.java
+@@ -0,0 +1,71 @@
++package org.jellyfin.androidtv.util;
++
++import android.content.Context;
++import android.graphics.Paint;
++import android.graphics.Rect;
++import android.graphics.Typeface;
++
++import androidx.core.content.res.ResourcesCompat;
++
++import org.jellyfin.androidtv.R;
++
++import timber.log.Timber;
++
++/**
++ * Loads the bundled Chiron GoRound TC font used for text subtitles.
++ */
++public final class SubtitleFontHelper {
++    private static final float REFERENCE_TEXT_SIZE = 100f;
++
++    private static Typeface customTypeface;
++    private static float extraBottomInsetPerPx;
++
++    private SubtitleFontHelper() {
++    }
++
++    public static synchronized Typeface getCustomTypeface(Context context) {
++        if (customTypeface == null) {
++            try {
++                customTypeface = ResourcesCompat.getFont(
++                        context.getApplicationContext(),
++                        R.font.chiron_go_round_tc_300l
++                );
++            } catch (Exception e) {
++                Timber.w(e, "Unable to load custom subtitle font");
++            }
++        }
++        return customTypeface != null ? customTypeface : Typeface.DEFAULT;
++    }
++
++    /**
++     * Returns how many pixels the custom font's metrics reserve below the visible glyphs
++     * compared to the default typeface, for the given text size in pixels. Subtracting this
++     * from the subtitle bottom padding keeps the visible text at the same height as the
++     * default font.
++     */
++    public static synchronized float getExtraBottomInset(Context context, float textSizePx) {
++        if (extraBottomInsetPerPx == 0f) {
++            Typeface custom = getCustomTypeface(context);
++            if (custom == Typeface.DEFAULT) return 0f;
++
++            Paint customPaint = new Paint();
++            customPaint.setTypeface(custom);
++            customPaint.setTextSize(REFERENCE_TEXT_SIZE);
++            Paint.FontMetricsInt customMetrics = customPaint.getFontMetricsInt();
++            Rect customBounds = new Rect();
++            customPaint.getTextBounds("國A", 0, 2, customBounds);
++
++            Paint basePaint = new Paint();
++            basePaint.setTypeface(Typeface.DEFAULT);
++            basePaint.setTextSize(REFERENCE_TEXT_SIZE);
++            Paint.FontMetricsInt baseMetrics = basePaint.getFontMetricsInt();
++            Rect baseBounds = new Rect();
++            basePaint.getTextBounds("國A", 0, 2, baseBounds);
++
++            float extra = (customMetrics.bottom - customBounds.bottom)
++                    - (baseMetrics.bottom - baseBounds.bottom);
++            extraBottomInsetPerPx = Math.max(0f, extra) / REFERENCE_TEXT_SIZE;
++        }
++        return extraBottomInsetPerPx * textSizePx;
++    }
++}
+diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+index 6f7029c..507e4f9 100644
+--- a/app/src/main/res/values-zh-rCN/strings.xml
++++ b/app/src/main/res/values-zh-rCN/strings.xml
+@@ -575,6 +575,8 @@
+     <string name="lbl_still_watching_very_long">8集或240分钟</string>
+     <string name="still_watching_label">你还在看吗？</string>
+     <string name="pref_subtitles_position">从底部偏移</string>
++    <string name="pref_subtitles_custom_font">自定义字幕字体</string>
++    <string name="pref_subtitles_custom_font_description">使用内置的 Chiron GoRound TC 300L 字体，替代系统字体。</string>
+     <string name="settings_description">根据个人喜好调整应用设置</string>
+     <string name="settings">设置</string>
+     <string name="copied_to_clipboard">已复制到剪贴板</string>
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index 6036683..dbceee5 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -575,4 +575,6 @@
+     <string name="preference_enable_pgs">直接播放 PGS 字幕</string>
+     <string name="still_watching_label">你還在觀看嗎？</string>
+     <string name="pref_subtitles_position">從底部偏移</string>
++    <string name="pref_subtitles_custom_font">自訂字幕字體</string>
++    <string name="pref_subtitles_custom_font_description">使用內建的 Chiron GoRound TC 300L 字體，取代系統字體。</string>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 123b301..c85f8d3 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1,7 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+     <string name="app_name_release" translatable="false" tools:ignore="UnusedResources">Jellyfin</string>
+-    <string name="app_name_debug" translatable="false" tools:ignore="UnusedResources">Jellyfin Debug</string>
++    <string name="app_name_debug" translatable="false" tools:ignore="UnusedResources">Jellyfix</string>
+     <string name="video_error_unknown_error">Failed to load video</string>
+     <string name="loading">Loading…</string>
+     <string name="btn_cancel">Cancel</string>
+@@ -451,6 +451,8 @@
+     <string name="color_cyan">Cyan</string>
+     <string name="pref_subtitles_size">Text size</string>
+     <string name="pref_subtitles_position">Offset from bottom</string>
++    <string name="pref_subtitles_custom_font">Custom subtitle font</string>
++    <string name="pref_subtitles_custom_font_description">Use the bundled Chiron GoRound TC 300L font instead of the system font.</string>
+     <string name="pref_subtitles_bold">Bold text</string>
+     <string name="server_issue_unable_to_connect">Unable to connect</string>
+     <string name="server_issue_invalid_product">Server software is incompatible</string>
