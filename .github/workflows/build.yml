@@ -94,7 +94,7 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/jellyfix.keystore"
 
-      - name: Build debug APK
+      - name: Build release APK
         working-directory: upstream
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -102,7 +102,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug \
+          ./gradlew :app:assembleRelease \
             -Pjellyfin.version=${{ steps.tag.outputs.version }} \
             -Pkeystore.file="$RUNNER_TEMP/jellyfix.keystore" \
             -Pkeystore.password="$KEYSTORE_PASSWORD" \
@@ -112,9 +112,9 @@ jobs:
 
       - name: Collect APK
         run: |
-          SRC=$(find upstream/app/build/outputs/apk/debug -name "*.apk" | head -1)
+          SRC=$(find upstream/app/build/outputs/apk/release -name "*.apk" | head -1)
           test -n "$SRC"
-          cp "$SRC" "Jellyfix-${{ steps.tag.outputs.tag }}-debug.apk"
+          cp "$SRC" "Jellyfix-${{ steps.tag.outputs.tag }}.apk"
           ls -la Jellyfix-*.apk
 
       - name: Upload workflow artifact
@@ -128,10 +128,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           REL="jellyfix-${{ steps.tag.outputs.tag }}"
+          ASSET="Jellyfix-${{ steps.tag.outputs.tag }}.apk"
           if gh release view "$REL" >/dev/null 2>&1; then
-            gh release upload "$REL" Jellyfix-*.apk --clobber
+            gh release delete-asset "$REL" "Jellyfix-${{ steps.tag.outputs.tag }}-debug.apk" --yes 2>/dev/null || true
+            gh release upload "$REL" "$ASSET" --clobber
           else
-            gh release create "$REL" Jellyfix-*.apk \
+            gh release create "$REL" "$ASSET" \
               --title "Jellyfix ${{ steps.tag.outputs.tag }}" \
-              --notes "Built from jellyfin-androidtv ${{ steps.tag.outputs.tag }} with the Jellyfix patch (SRT subtitles in letterbox bars, Chiron GoRound TC font, fixed font alignment)."
+              --notes "Built from jellyfin-androidtv ${{ steps.tag.outputs.tag }} with the Jellyfix patch (SRT subtitles in letterbox bars, Chiron GoRound TC font, fixed font alignment, release build for smooth UI)."
           fi

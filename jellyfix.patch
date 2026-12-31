@@ -1,8 +1,29 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 480116e..7acd69f 100644
+index 480116e..d6cdf32 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
-@@ -83,6 +83,9 @@ android {
+@@ -57,13 +57,16 @@ android {
+ 			isShrinkResources = true
+ 			proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+ 
++			// Jellyfix: keep the same package as the debug build so it updates in place
++			applicationIdSuffix = ".debug"
++
+ 			// Set package names used in various XML files
+-			resValue("string", "app_id", namespace!!)
+-			resValue("string", "app_search_suggest_authority", "${namespace}.content")
+-			resValue("string", "app_search_suggest_intent_data", "content://${namespace}.content/intent")
++			resValue("string", "app_id", namespace + applicationIdSuffix)
++			resValue("string", "app_search_suggest_authority", "${namespace + applicationIdSuffix}.content")
++			resValue("string", "app_search_suggest_intent_data", "content://${namespace + applicationIdSuffix}.content/intent")
+ 
+ 			// Set flavored application name
+-			resValue("string", "app_name", "@string/app_name_release")
++			resValue("string", "app_name", "@string/app_name_debug")
+ 
+ 			buildConfigField("boolean", "DEVELOPMENT", "false")
+ 
+@@ -83,6 +86,9 @@ android {
  			resValue("string", "app_name", "@string/app_name_debug")
  
  			buildConfigField("boolean", "DEVELOPMENT", (defaultConfig.versionCode!! < 100).toString())

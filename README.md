@@ -5,7 +5,7 @@ Personal patched build of [jellyfin-androidtv](https://github.com/jellyfin/jelly
 - SRT/text subtitles without explicit positions render across the whole screen, so they can sit in the letterbox bars on 21:9 / 2.35:1 movies.
 - Bundled `ChironGoRoundTC-300L.ttf` subtitle font (toggle in Settings → Customization → Subtitles), with font-metric compensation so the subtitle position matches the built-in font.
 - App name is **Jellyfix**; package stays `org.jellyfin.androidtv.debug`, so it installs alongside the official app and updates in place.
-- Debug builds append the ExoPlayer error code to the "player error, retrying" toast.
+- Release build (R8 minified, non-debuggable) for smooth poster-wall scrolling; the package still ends in `.debug` and is signed with a fixed keystore so updates install in place.
 
 ## Files
 
@@ -21,21 +21,21 @@ The workflow:
 
 1. checks out `jellyfin/jellyfin-androidtv` at the requested tag;
 2. applies `jellyfix.patch` and copies the font;
-3. builds `:app:assembleDebug` with `-Pjellyfin.version=<tag>`;
+3. builds `:app:assembleRelease` with `-Pjellyfin.version=<tag>`;
 4. uploads the APK as a workflow artifact and attaches it to the GitHub Release `jellyfix-<tag>`.
 
 A weekly schedule also builds the latest upstream release. If the patch no longer applies, the workflow fails — update `jellyfix.patch` for the new tag, then re-run.
 
 ## Signing
 
-The debug APK is signed with the keystore stored in the repository secrets:
+The release APK is signed with the keystore stored in the repository secrets:
 
 - `KEYSTORE_BASE64` — base64 of `debug.keystore`
 - `KEYSTORE_PASSWORD`
 - `KEY_ALIAS`
 - `KEY_PASSWORD`
 
-The same keystore must be used for every build so the APK can update an installed Jellyfix in place. The patch makes `app/build.gradle.kts` use the supplied keystore for the debug build when the `-Pkeystore.*` properties are set.
+The same keystore must be used for every build so the APK can update an installed Jellyfix in place. The patch makes `app/build.gradle.kts` use the supplied keystore when the `-Pkeystore.*` properties are set, and uses the `.debug` application id suffix for the release build too.
 
 ## License / disclaimer
 
@@ -46,7 +46,7 @@ The same keystore must be used for every build so the APK can update an installe
 ## Install
 
 ```
-adb install -r Jellyfix-v0.20.3-debug.apk
+adb install -r Jellyfix-v0.20.3.apk
 ```
 
 or download the APK from the repository's Releases page.
