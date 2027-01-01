@@ -6,7 +6,7 @@ Personal patched build of [jellyfin-androidtv](https://github.com/jellyfin/jelly
 - Bundled `ChironGoRoundTC-300L.ttf` subtitle font (toggle in Settings → Customization → Subtitles), with font-metric compensation so the subtitle position matches the built-in font.
 - App name is **Jellyfix**; package stays `org.jellyfin.androidtv.debug`, so it installs alongside the official app and updates in place.
 - Release build (R8 minified, non-debuggable) for smooth poster-wall scrolling; the package still ends in `.debug` and is signed with a fixed keystore so updates install in place.
-- Home-screen scroll optimizations: backdrop loading is debounced until scrolling settles, backdrops are decoded at 1920×1080 instead of full resolution, identical backdrop sets are skipped, and the row view cache is scaled with device RAM (2 GB → 4, 3 GB → 6, 4 GB+ → 8) to reduce row rebinding while staying safe on low-RAM boxes. Poster images for the next rows are prefetched after the selection settles to smooth the first scroll.
+- Home-screen scroll optimizations: backdrop loading is debounced until scrolling settles, backdrops are decoded at 1920×1080 instead of full resolution, identical backdrop sets are skipped, and the row view cache is scaled with device RAM (low-RAM/<1.5 GB → 2, 2 GB → 4, 2.5 GB+ → 8) to reduce row rebinding while staying safe on low-RAM boxes. Poster images for the next rows are prefetched after the selection settles, using the exact card size so the Coil memory cache hits, to smooth the first scroll.
 - Version name: `<upstream>-jellyfix.<workflow run number>` (for example `0.20.3-jellyfix.15`); versionCode is the upstream release code plus the Jellyfix build number, so newer builds always install over older ones.
 
 ## Files
