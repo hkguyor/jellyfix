@@ -219,10 +219,10 @@ index f72ebdb..503c358 100644
  		 * Show screensaver in app
  		 */
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt b/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt
-index e5d5086..296ce9f 100644
+index e5d5086..aa064af 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt
 +++ b/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt
-@@ -1,8 +1,12 @@
+@@ -1,5 +1,7 @@
  package org.jellyfin.androidtv.ui.home
  
 +import android.app.ActivityManager
@@ -230,65 +230,7 @@ index e5d5086..296ce9f 100644
  import android.os.Bundle
  import android.view.KeyEvent
  import android.view.View
-+import coil3.ImageLoader
-+import coil3.request.ImageRequest
- import androidx.leanback.app.RowsSupportFragment
- import androidx.leanback.widget.ListRow
- import androidx.leanback.widget.OnItemViewClickedListener
-@@ -15,6 +19,7 @@ import androidx.lifecycle.flowWithLifecycle
- import androidx.lifecycle.lifecycleScope
- import androidx.lifecycle.repeatOnLifecycle
- import kotlinx.coroutines.Dispatchers
-+import kotlinx.coroutines.Job
- import kotlinx.coroutines.delay
- import kotlinx.coroutines.flow.filterNotNull
- import kotlinx.coroutines.flow.first
-@@ -27,6 +32,7 @@ import kotlinx.coroutines.withTimeout
- import org.jellyfin.androidtv.auth.repository.UserRepository
- import org.jellyfin.androidtv.constant.CustomMessage
- import org.jellyfin.androidtv.constant.HomeSectionType
-+import org.jellyfin.androidtv.constant.ImageType
- import org.jellyfin.androidtv.constant.LiveTvOption
- import org.jellyfin.androidtv.constant.QueryType
- import org.jellyfin.androidtv.data.model.DataRefreshService
-@@ -50,7 +56,10 @@ import org.jellyfin.androidtv.ui.playback.MediaManager
- import org.jellyfin.androidtv.ui.presentation.CardPresenter
- import org.jellyfin.androidtv.ui.presentation.MutableObjectAdapter
- import org.jellyfin.androidtv.ui.presentation.PositionableListRowPresenter
-+import org.jellyfin.androidtv.ui.presentation.getCardSizePx
- import org.jellyfin.androidtv.util.KeyProcessor
-+import org.jellyfin.androidtv.util.apiclient.getUrl
-+import kotlin.math.roundToInt
- import org.jellyfin.playback.core.PlaybackManager
- import org.jellyfin.sdk.api.client.ApiClient
- import org.jellyfin.sdk.api.sockets.subscribe
-@@ -75,8 +84,12 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
- 	private val navigationRepository by inject<NavigationRepository>()
- 	private val itemLauncher by inject<ItemLauncher>()
- 	private val keyProcessor by inject<KeyProcessor>()
-+	private val imageLoader by inject<ImageLoader>()
- 
- 	private val helper by lazy { HomeFragmentHelper(requireContext(), userRepository, userPreferences) }
-+	private val prefetchedPosterUrls = mutableSetOf<String>()
-+	private var prefetchJob: Job? = null
-+	private var lastPrefetchedRow: Row? = null
- 
- 	// Data
- 	private var currentItem: BaseRowItem? = null
-@@ -136,6 +149,12 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
- 				// Wire up Live TV sibling rows so the On Now row removes the buttons row when empty
- 				@Suppress("UNCHECKED_CAST")
- 				val rowsAdapter = adapter as MutableObjectAdapter<Row>
-+
-+				// Warm up the next rows' poster images so the first vertical scroll is smoother
-+				lifecycleScope.launch {
-+					delay(1500)
-+					prefetchRows(rowsAdapter, 1, 2)
-+				}
- 				for (i in 0 until rowsAdapter.size()) {
- 					val listRow = rowsAdapter.get(i) as? ListRow ?: continue
- 					val itemAdapter = listRow.adapter as? ItemRowAdapter ?: continue
-@@ -186,6 +205,74 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
+@@ -186,6 +188,27 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
  		return keyProcessor.handleKey(keyCode, currentItem, activity)
  	}
  
@@ -309,76 +251,12 @@ index e5d5086..296ce9f 100644
 +		return when {
 +			activityManager.isLowRamDevice || totalMemoryMb < 1500 -> 2
 +			totalMemoryMb < 2500 -> 4
-+			else -> 8
++			else -> 6
 +		}
-+	}
-+
-+	private fun isLowRamDevice(): Boolean {
-+		val activityManager = requireContext().getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-+		return activityManager?.isLowRamDevice == true
-+	}
-+
-+	private fun schedulePrefetchRows(rowsAdapter: MutableObjectAdapter<Row>, startIndex: Int, rowCount: Int) {
-+		prefetchJob?.cancel()
-+		prefetchJob = lifecycleScope.launch {
-+			// Wait for scrolling to settle so prefetching does not compete with visible cards
-+			delay(300)
-+			prefetchRows(rowsAdapter, startIndex, rowCount)
-+		}
-+	}
-+
-+	private fun prefetchRows(rowsAdapter: MutableObjectAdapter<Row>, startIndex: Int, rowCount: Int) {
-+		val ctx = context ?: return
-+		val density = resources.displayMetrics.density
-+		val itemLimit = if (isLowRamDevice()) 4 else 8
-+
-+		for (rowIndex in startIndex until minOf(rowsAdapter.size(), startIndex + rowCount)) {
-+			val listRow = rowsAdapter.get(rowIndex) as? ListRow ?: continue
-+			val itemAdapter = listRow.adapter as? ItemRowAdapter ?: continue
-+			val count = minOf(itemAdapter.size(), itemLimit)
-+			for (itemIndex in 0 until count) {
-+				val item = itemAdapter.get(itemIndex) as? BaseRowItem ?: continue
-+				val image = item.getImage(ImageType.POSTER) ?: continue
-+				// Match the size CardPresenter/AsyncImageView will request so the memory cache hits
-+				val cardSize = item.getCardSizePx(
-+					imageType = ImageType.POSTER,
-+					uniformAspect = false,
-+					presenterStaticHeight = 150,
-+					density = density,
-+				)
-+				val url = image.getUrl(api, maxWidth = cardSize.width, maxHeight = cardSize.height)
-+				if (!prefetchedPosterUrls.add(url)) continue
-+				imageLoader.enqueue(
-+					ImageRequest.Builder(ctx)
-+						.data(url)
-+						.size(cardSize.width, cardSize.height)
-+						.build()
-+				)
-+			}
-+		}
-+
-+		if (prefetchedPosterUrls.size > 500) prefetchedPosterUrls.clear()
 +	}
 +
  	override fun onResume() {
  		super.onResume()
- 
-@@ -280,6 +367,16 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
- 				currentItem = item
- 				currentRow = row as ListRow
- 
-+				// Prefetch the next rows' posters after the selection settles
-+				if (row != null && row !== lastPrefetchedRow) {
-+					lastPrefetchedRow = row
-+					val rowsAdapter = adapter as? MutableObjectAdapter<Row>
-+					val rowIndex = rowsAdapter?.indexOf(row) ?: -1
-+					if (rowsAdapter != null && rowIndex >= 0) {
-+						schedulePrefetchRows(rowsAdapter, rowIndex + 1, 2)
-+					}
-+				}
-+
- 				val itemRowAdapter = row.adapter as? ItemRowAdapter
- 				itemRowAdapter?.loadMoreItemsIfNeeded(itemRowAdapter.indexOf(item))
  
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackController.java b/app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackController.java
 index 745866a..fa0b29f 100644
@@ -556,64 +434,6 @@ index 3be5cb2..43efb6f 100644
      public void subscribe(@NonNull PlaybackControllerNotifiable notifier) {
          mPlaybackControllerNotifiable = notifier;
      }
-diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/presentation/CardPresenter.kt b/app/src/main/java/org/jellyfin/androidtv/ui/presentation/CardPresenter.kt
-index d44a42e..1c95063 100644
---- a/app/src/main/java/org/jellyfin/androidtv/ui/presentation/CardPresenter.kt
-+++ b/app/src/main/java/org/jellyfin/androidtv/ui/presentation/CardPresenter.kt
-@@ -1,5 +1,6 @@
- package org.jellyfin.androidtv.ui.presentation
- 
-+import android.util.Size
- import android.view.KeyEvent
- import android.view.ViewGroup
- import android.widget.ImageView
-@@ -53,6 +54,7 @@ import org.jellyfin.design.Tokens
- import org.jellyfin.sdk.api.client.ApiClient
- import org.jellyfin.sdk.model.api.BaseItemKind
- import org.koin.compose.koinInject
-+import kotlin.math.roundToInt
- 
- class CardPresenter(
- 	val showInfo: Boolean,
-@@ -129,7 +131,7 @@ class CardPresenter(
- 	}
- }
- 
--private data class BaseRowItemDisplayConfig(
-+internal data class BaseRowItemDisplayConfig(
- 	val image: JellyfinImage?,
- 	val iconRes: Int,
- 	val aspectRatio: Float,
-@@ -137,7 +139,28 @@ private data class BaseRowItemDisplayConfig(
- 	val scaleType: ImageView.ScaleType? = null,
- )
- 
--private fun BaseRowItem.getDisplayConfig(imageType: ImageType, uniformAspect: Boolean): BaseRowItemDisplayConfig = when (baseRowType) {
-+internal fun BaseRowItem.getCardSizePx(
-+	imageType: ImageType,
-+	uniformAspect: Boolean,
-+	presenterStaticHeight: Int,
-+	density: Float,
-+): Size {
-+	val config = getDisplayConfig(imageType, uniformAspect)
-+	val aspectRatio = config.aspectRatio.takeIf { it >= 0.1f }
-+		?: config.image?.aspectRatio?.takeIf { it >= 0.1f }
-+		?: 1f
-+	val heightDp = when {
-+		staticHeight -> presenterStaticHeight.toFloat()
-+		aspectRatio > 1f -> 130f
-+		else -> 150f
-+	}
-+	return Size(
-+		(heightDp * aspectRatio * density).roundToInt().coerceAtLeast(1),
-+		(heightDp * density).roundToInt().coerceAtLeast(1),
-+	)
-+}
-+
-+internal fun BaseRowItem.getDisplayConfig(imageType: ImageType, uniformAspect: Boolean): BaseRowItemDisplayConfig = when (baseRowType) {
- 	BaseRowType.BaseItem -> {
- 		val preferSeriesPoster = this is BaseItemDtoBaseRowItem && preferSeriesPoster
- 		val primaryAspectRatio = baseItem?.primaryImageAspectRatio?.toFloat()
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/customization/subtitle/SettingsSubtitlesScreen.kt b/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/customization/subtitle/SettingsSubtitlesScreen.kt
 index fcc0913..b638d68 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/settings/screen/customization/subtitle/SettingsSubtitlesScreen.kt
