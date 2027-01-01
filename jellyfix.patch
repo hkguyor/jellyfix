@@ -219,10 +219,74 @@ index f72ebdb..503c358 100644
  		 * Show screensaver in app
  		 */
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt b/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt
-index e5d5086..6c9dd70 100644
+index e5d5086..97973f0 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt
 +++ b/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt
-@@ -186,6 +186,14 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
+@@ -1,8 +1,12 @@
+ package org.jellyfin.androidtv.ui.home
+ 
++import android.app.ActivityManager
++import android.content.Context
+ import android.os.Bundle
+ import android.view.KeyEvent
+ import android.view.View
++import coil3.ImageLoader
++import coil3.request.ImageRequest
+ import androidx.leanback.app.RowsSupportFragment
+ import androidx.leanback.widget.ListRow
+ import androidx.leanback.widget.OnItemViewClickedListener
+@@ -15,6 +19,7 @@ import androidx.lifecycle.flowWithLifecycle
+ import androidx.lifecycle.lifecycleScope
+ import androidx.lifecycle.repeatOnLifecycle
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.flow.filterNotNull
+ import kotlinx.coroutines.flow.first
+@@ -27,6 +32,7 @@ import kotlinx.coroutines.withTimeout
+ import org.jellyfin.androidtv.auth.repository.UserRepository
+ import org.jellyfin.androidtv.constant.CustomMessage
+ import org.jellyfin.androidtv.constant.HomeSectionType
++import org.jellyfin.androidtv.constant.ImageType
+ import org.jellyfin.androidtv.constant.LiveTvOption
+ import org.jellyfin.androidtv.constant.QueryType
+ import org.jellyfin.androidtv.data.model.DataRefreshService
+@@ -51,6 +57,8 @@ import org.jellyfin.androidtv.ui.presentation.CardPresenter
+ import org.jellyfin.androidtv.ui.presentation.MutableObjectAdapter
+ import org.jellyfin.androidtv.ui.presentation.PositionableListRowPresenter
+ import org.jellyfin.androidtv.util.KeyProcessor
++import org.jellyfin.androidtv.util.apiclient.getUrl
++import kotlin.math.roundToInt
+ import org.jellyfin.playback.core.PlaybackManager
+ import org.jellyfin.sdk.api.client.ApiClient
+ import org.jellyfin.sdk.api.sockets.subscribe
+@@ -75,8 +83,12 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
+ 	private val navigationRepository by inject<NavigationRepository>()
+ 	private val itemLauncher by inject<ItemLauncher>()
+ 	private val keyProcessor by inject<KeyProcessor>()
++	private val imageLoader by inject<ImageLoader>()
+ 
+ 	private val helper by lazy { HomeFragmentHelper(requireContext(), userRepository, userPreferences) }
++	private val prefetchedPosterUrls = mutableSetOf<String>()
++	private var prefetchJob: Job? = null
++	private var lastPrefetchedRow: Row? = null
+ 
+ 	// Data
+ 	private var currentItem: BaseRowItem? = null
+@@ -136,6 +148,12 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
+ 				// Wire up Live TV sibling rows so the On Now row removes the buttons row when empty
+ 				@Suppress("UNCHECKED_CAST")
+ 				val rowsAdapter = adapter as MutableObjectAdapter<Row>
++
++				// Warm up the next rows' poster images so the first vertical scroll is smoother
++				lifecycleScope.launch {
++					delay(1500)
++					prefetchRows(rowsAdapter, 1, 2)
++				}
+ 				for (i in 0 until rowsAdapter.size()) {
+ 					val listRow = rowsAdapter.get(i) as? ListRow ?: continue
+ 					val itemAdapter = listRow.adapter as? ItemRowAdapter ?: continue
+@@ -186,6 +204,71 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
  		return keyProcessor.handleKey(keyCode, currentItem, activity)
  	}
  
@@ -230,12 +294,86 @@ index e5d5086..6c9dd70 100644
 +		super.onViewCreated(view, savedInstanceState)
 +
 +		// Keep more row views around so vertical scrolling rebinds/recreates fewer row
-+		// containers and card views.
-+		verticalGridView?.setItemViewCacheSize(6)
++		// containers and card views. Scale the cache with the device RAM to stay safe on
++		// 2 GB boxes.
++		verticalGridView?.setItemViewCacheSize(resolveRowCacheSize())
++	}
++
++	private fun resolveRowCacheSize(): Int {
++		val activityManager = requireContext().getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return 4
++		val memoryInfo = ActivityManager.MemoryInfo()
++		activityManager.getMemoryInfo(memoryInfo)
++		val totalMemoryMb = memoryInfo.totalMem / (1024 * 1024)
++		return when {
++			activityManager.isLowRamDevice || totalMemoryMb < 1500 -> 2
++			totalMemoryMb < 2500 -> 4
++			totalMemoryMb < 3500 -> 6
++			else -> 8
++		}
++	}
++
++	private fun isLowRamDevice(): Boolean {
++		val activityManager = requireContext().getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
++		return activityManager?.isLowRamDevice == true
++	}
++
++	private fun schedulePrefetchRows(rowsAdapter: MutableObjectAdapter<Row>, startIndex: Int, rowCount: Int) {
++		prefetchJob?.cancel()
++		prefetchJob = lifecycleScope.launch {
++			// Wait for scrolling to settle so prefetching does not compete with visible cards
++			delay(300)
++			prefetchRows(rowsAdapter, startIndex, rowCount)
++		}
++	}
++
++	private fun prefetchRows(rowsAdapter: MutableObjectAdapter<Row>, startIndex: Int, rowCount: Int) {
++		val ctx = context ?: return
++		val density = resources.displayMetrics.density
++		val cardHeightPx = (150f * density).roundToInt()
++		val itemLimit = if (isLowRamDevice()) 4 else 8
++
++		for (rowIndex in startIndex until minOf(rowsAdapter.size(), startIndex + rowCount)) {
++			val listRow = rowsAdapter.get(rowIndex) as? ListRow ?: continue
++			val itemAdapter = listRow.adapter as? ItemRowAdapter ?: continue
++			val count = minOf(itemAdapter.size(), itemLimit)
++			for (itemIndex in 0 until count) {
++				val item = itemAdapter.get(itemIndex) as? BaseRowItem ?: continue
++				val image = item.getImage(ImageType.POSTER) ?: continue
++				val aspectRatio = image.aspectRatio?.takeIf { it >= 0.1f } ?: (2f / 3f)
++				val cardWidthPx = (150f * aspectRatio * density).roundToInt().coerceAtLeast(1)
++				val url = image.getUrl(api, maxWidth = cardWidthPx, maxHeight = cardHeightPx)
++				if (!prefetchedPosterUrls.add(url)) continue
++				imageLoader.enqueue(
++					ImageRequest.Builder(ctx)
++						.data(url)
++						.size(cardWidthPx, cardHeightPx)
++						.build()
++				)
++			}
++		}
++
++		if (prefetchedPosterUrls.size > 500) prefetchedPosterUrls.clear()
 +	}
 +
  	override fun onResume() {
  		super.onResume()
+ 
+@@ -280,6 +363,16 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
+ 				currentItem = item
+ 				currentRow = row as ListRow
+ 
++				// Prefetch the next rows' posters after the selection settles
++				if (row != null && row !== lastPrefetchedRow) {
++					lastPrefetchedRow = row
++					val rowsAdapter = adapter as? MutableObjectAdapter<Row>
++					val rowIndex = rowsAdapter?.indexOf(row) ?: -1
++					if (rowsAdapter != null && rowIndex >= 0) {
++						schedulePrefetchRows(rowsAdapter, rowIndex + 1, 2)
++					}
++				}
++
+ 				val itemRowAdapter = row.adapter as? ItemRowAdapter
+ 				itemRowAdapter?.loadMoreItemsIfNeeded(itemRowAdapter.indexOf(item))
  
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackController.java b/app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackController.java
 index 745866a..fa0b29f 100644
@@ -614,3 +752,21 @@ index 123b301..c85f8d3 100644
      <string name="pref_subtitles_bold">Bold text</string>
      <string name="server_issue_unable_to_connect">Unable to connect</string>
      <string name="server_issue_invalid_product">Server software is incompatible</string>
+diff --git a/buildSrc/src/main/kotlin/VersionUtils.kt b/buildSrc/src/main/kotlin/VersionUtils.kt
+index d30b75b..313386f 100644
+--- a/buildSrc/src/main/kotlin/VersionUtils.kt
++++ b/buildSrc/src/main/kotlin/VersionUtils.kt
+@@ -59,7 +59,12 @@ fun getVersionCode(versionName: String): Int {
+ 	code += major * 1000000 // Major (0-99)
+ 	code += minor * 10000 // Minor (0-99)
+ 	code += patch * 100 // Patch (0-99)
+-	code += buildVersion ?: 99 // Pre release (0-99)
++	// Jellyfix builds start above the matching upstream release: base + build number
++	code += if (versionPreRelease?.startsWith("jellyfix.") == true) {
++		99 + (buildVersion ?: 0)
++	} else {
++		buildVersion ?: 99
++	} // Pre release (0-99)
+ 
+ 	return code
+ }

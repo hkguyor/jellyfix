@@ -46,8 +46,8 @@ jobs:
             fi
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-          echo "Building Jellyfix from jellyfin-androidtv $TAG"
+          echo "version=${TAG#v}-jellyfix.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          echo "Building Jellyfix from jellyfin-androidtv $TAG (version ${TAG#v}-jellyfix.${{ github.run_number }})"
 
       - name: Checkout upstream
         uses: actions/checkout@v7
