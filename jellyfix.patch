@@ -132,6 +132,76 @@ index 0000000..84347d1
 +DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 +FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 +OTHER DEALINGS IN THE FONT SOFTWARE.
+diff --git a/app/src/main/java/org/jellyfin/androidtv/data/service/BackgroundService.kt b/app/src/main/java/org/jellyfin/androidtv/data/service/BackgroundService.kt
+index 607e33d..38eac8a 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/data/service/BackgroundService.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/data/service/BackgroundService.kt
+@@ -38,6 +38,12 @@ class BackgroundService(
+ 	companion object {
+ 		val SLIDESHOW_DURATION = 30.seconds
+ 		val TRANSITION_DURATION = 800.milliseconds
++
++		// Wait for scrolling to settle before decoding a new backdrop, and decode at a
++		// reasonable size instead of the full resolution image.
++		private const val BACKGROUND_LOAD_DEBOUNCE = 200L
++		private const val MAX_BACKGROUND_WIDTH = 1920
++		private const val MAX_BACKGROUND_HEIGHT = 1080
+ 	}
+ 
+ 	// Async
+@@ -45,6 +51,7 @@ class BackgroundService(
+ 	private var loadBackgroundsJob: Job? = null
+ 	private var updateBackgroundTimerJob: Job? = null
+ 	private var lastBackgroundTimerUpdate = 0L
++	private var currentBackdropUrls: Set<String>? = null
+ 
+ 	// Current background data
+ 	private var _backgrounds = emptyList<ImageBitmap>()
+@@ -105,23 +112,39 @@ class BackgroundService(
+ 		// Re-enable backgrounds if disabled
+ 		_enabled.value = true
+ 
++		// Same backdrop set (for example when moving between episodes of the same series)
++		if (backdropUrls == currentBackdropUrls && _backgrounds.isNotEmpty()) return
++		currentBackdropUrls = backdropUrls
++
+ 		// Cancel current loading job
+ 		loadBackgroundsJob?.cancel()
+ 		loadBackgroundsJob = scope.launch(Dispatchers.IO) {
+-			_backgrounds = backdropUrls.mapNotNull { url ->
+-				imageLoader.execute(
+-					request = ImageRequest.Builder(context).data(url).build()
+-				).image?.toBitmap()?.asImageBitmap()
+-			}
++			delay(BACKGROUND_LOAD_DEBOUNCE)
+ 
++			val urls = backdropUrls.toList()
++			val first = loadBackground(urls.first()) ?: return@launch
++			_backgrounds = listOf(first)
+ 			// Go to first background
+ 			_currentIndex = 0
+ 			update()
++
++			// Load the remaining slideshow backgrounds in the background
++			val rest = urls.drop(1).mapNotNull { loadBackground(it) }
++			if (rest.isNotEmpty()) _backgrounds = listOf(first) + rest
+ 		}
+ 	}
+ 
++	private suspend fun loadBackground(url: String): ImageBitmap? {
++		val request = ImageRequest.Builder(context)
++			.data(url)
++			.size(MAX_BACKGROUND_WIDTH, MAX_BACKGROUND_HEIGHT)
++			.build()
++		return imageLoader.execute(request).image?.toBitmap()?.asImageBitmap()
++	}
++
+ 	fun clearBackgrounds() {
+ 		loadBackgroundsJob?.cancel()
++		currentBackdropUrls = null
+ 
+ 		// Re-enable backgrounds if disabled
+ 		_enabled.value = true
 diff --git a/app/src/main/java/org/jellyfin/androidtv/preference/UserPreferences.kt b/app/src/main/java/org/jellyfin/androidtv/preference/UserPreferences.kt
 index f72ebdb..503c358 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/preference/UserPreferences.kt
@@ -148,6 +218,25 @@ index f72ebdb..503c358 100644
  		/**
  		 * Show screensaver in app
  		 */
+diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt b/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt
+index e5d5086..6c9dd70 100644
+--- a/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt
++++ b/app/src/main/java/org/jellyfin/androidtv/ui/home/HomeRowsFragment.kt
+@@ -186,6 +186,14 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
+ 		return keyProcessor.handleKey(keyCode, currentItem, activity)
+ 	}
+ 
++	override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
++		super.onViewCreated(view, savedInstanceState)
++
++		// Keep more row views around so vertical scrolling rebinds/recreates fewer row
++		// containers and card views.
++		verticalGridView?.setItemViewCacheSize(6)
++	}
++
+ 	override fun onResume() {
+ 		super.onResume()
+ 
 diff --git a/app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackController.java b/app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackController.java
 index 745866a..fa0b29f 100644
 --- a/app/src/main/java/org/jellyfin/androidtv/ui/playback/PlaybackController.java
